@@ -1,0 +1,78 @@
+<svg width="640" height="300" viewBox="0 0 640 300" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="psPrevBg" x1="40" y1="18" x2="604" y2="292" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#111A34"/>
+      <stop offset="1" stop-color="#24345F"/>
+    </linearGradient>
+    <linearGradient id="psPrevLeftCard" x1="42" y1="64" x2="246" y2="248" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#21325B"/>
+      <stop offset="1" stop-color="#172544"/>
+    </linearGradient>
+    <linearGradient id="psPrevRightCard" x1="386" y1="44" x2="606" y2="258" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EDF2FF"/>
+    </linearGradient>
+    <linearGradient id="psPrevSpark" x1="286" y1="112" x2="354" y2="178" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFE08A"/>
+      <stop offset="1" stop-color="#F29B24"/>
+    </linearGradient>
+    <linearGradient id="psPrevBlue" x1="408" y1="82" x2="568" y2="232" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2E4BC4"/>
+      <stop offset="1" stop-color="#6F92FF"/>
+    </linearGradient>
+    <linearGradient id="psPrevLine" x1="72" y1="96" x2="198" y2="226" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#839BCB"/>
+      <stop offset="1" stop-color="#4C659A"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="300" rx="28" fill="url(#psPrevBg)"/>
+  <circle cx="72" cy="48" r="76" fill="#4261D4" opacity=".18"/>
+  <circle cx="580" cy="268" r="92" fill="#E5A637" opacity=".09"/>
+  <path d="M312 36l3 8 8 3-8 3-3 8-3-8-8-3 8-3 3-8Z" fill="#FFD978" opacity=".55"/>
+  <circle cx="348" cy="252" r="2.5" fill="#9EB7FF" opacity=".7"/>
+  <circle cx="300" cy="262" r="1.8" fill="#FFD978" opacity=".6"/>
+  <path d="M318 268l1.5 4 4 1.5-4 1.5-1.5 4-1.5-4-4-1.5 4-1.5 1.5-4Z" fill="#9EB7FF" opacity=".6"/>
+
+  <g transform="rotate(-3 142 156)">
+    <rect x="38" y="58" width="210" height="196" rx="20" fill="#0B1228" opacity=".32"/>
+    <rect x="36" y="54" width="210" height="196" rx="20" fill="url(#psPrevLeftCard)" stroke="#405684" stroke-width="1.5"/>
+    <rect x="56" y="74" width="78" height="12" rx="6" fill="#8BA2D2" opacity=".65"/>
+    <rect x="56" y="104" width="156" height="9" rx="4.5" fill="url(#psPrevLine)" opacity=".82"/>
+    <rect x="56" y="122" width="128" height="9" rx="4.5" fill="url(#psPrevLine)" opacity=".55"/>
+    <path d="M56 151c26-8 43 9 67 1s39-8 64-1" stroke="#7F98CB" stroke-width="8" stroke-linecap="round" opacity=".5"/>
+    <path d="M56 170c21 6 35-5 56-2s24 11 47 3 29-5 45-1" stroke="#7F98CB" stroke-width="8" stroke-linecap="round" opacity=".38"/>
+    <rect x="56" y="194" width="98" height="9" rx="4.5" fill="url(#psPrevLine)" opacity=".46"/>
+    <path d="M174 195c10-5 24-4 34 2" stroke="#EFB84C" stroke-width="5" stroke-linecap="round" opacity=".8"/>
+    <path d="M200 216l3 8 8 3-8 3-3 8-3-8-8-3 8-3 3-8Z" fill="#EFB84C" opacity=".9"/>
+  </g>
+
+  <path d="M264 146c10-18 29-27 49-27" stroke="#F4BD52" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="2 9"/>
+  <path d="M301 107l13 11-15 8" stroke="#F4BD52" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="322" cy="150" r="35" fill="#0B1228" opacity=".28"/>
+  <circle cx="322" cy="146" r="33" fill="url(#psPrevSpark)"/>
+  <circle cx="322" cy="146" r="27" fill="none" stroke="#FFF2BF" stroke-width="1.5" opacity=".7"/>
+  <path d="M322 124c1.05 10.4 4.55 13.95 15 15-10.45 1.05-13.95 4.6-15 15-1.05-10.4-4.55-13.95-15-15 10.45-1.05 13.95-4.6 15-15Z" fill="#5B360A"/>
+  <path d="M344 121c.48 4.7 2.04 6.27 6.75 6.75-4.71.48-6.27 2.06-6.75 6.75-.48-4.69-2.04-6.27-6.75-6.75 4.71-.48 6.27-2.05 6.75-6.75Z" fill="#7A490B"/>
+
+  <rect x="384" y="46" width="222" height="214" rx="22" fill="#081128" opacity=".28"/>
+  <rect x="382" y="42" width="222" height="214" rx="22" fill="url(#psPrevRightCard)"/>
+  <rect x="404" y="65" width="94" height="14" rx="7" fill="#1A2B55"/>
+  <rect x="404" y="87" width="58" height="7" rx="3.5" fill="#7891C5" opacity=".7"/>
+  <circle cx="414" cy="118" r="7" fill="#2DBF9C"/>
+  <path d="M410.5 118l2.5 2.6 4.7-5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="430" y="113" width="138" height="9" rx="4.5" fill="url(#psPrevBlue)" opacity=".9"/>
+  <circle cx="414" cy="142" r="7" fill="#E8A52F"/>
+  <path d="M414 137.5l1.5 3.2 3.5.5-2.6 2.5.6 3.5-3-1.7-3 1.7.6-3.5-2.6-2.5 3.5-.5 1.5-3.2Z" fill="#FFFFFF"/>
+  <rect x="430" y="137" width="116" height="9" rx="4.5" fill="#4866B2" opacity=".75"/>
+  <circle cx="414" cy="166" r="7" fill="#4B72E5"/>
+  <rect x="410.5" y="164.6" width="7" height="2.8" rx="1.4" fill="#FFFFFF"/>
+  <rect x="430" y="161" width="147" height="9" rx="4.5" fill="#4866B2" opacity=".55"/>
+  <rect x="404" y="188" width="178" height="1" rx=".5" fill="#D9E2F5"/>
+  <rect x="404" y="203" width="110" height="9" rx="4.5" fill="#5874B2" opacity=".65"/>
+  <rect x="404" y="221" width="70" height="9" rx="4.5" fill="#9AAFD5" opacity=".7"/>
+  <circle cx="566" cy="218" r="19" fill="#DDF8F0"/>
+  <circle cx="566" cy="218" r="13" fill="#2DBF9C"/>
+  <path d="M560 218l4 4 8-8.5" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M574 68l2.4 6.3 6.3 2.4-6.3 2.4-2.4 6.3-2.4-6.3-6.3-2.4 6.3-2.4 2.4-6.3Z" fill="#F2AE3C" opacity=".9"/>
+</svg>

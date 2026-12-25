@@ -1,0 +1,16 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="psIconLine" x1="4.8" y1="20.6" x2="25.4" y2="30.4" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3554D6"/>
+      <stop offset="1" stop-color="#7397FF"/>
+    </linearGradient>
+    <linearGradient id="psIconStar" x1="14.2" y1="2.2" x2="31.8" y2="19.8" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFD978"/>
+      <stop offset="1" stop-color="#F39B18"/>
+    </linearGradient>
+  </defs>
+  <path d="M23 2.2c.7 5.55 2.85 7.72 8.4 8.4-5.55.68-7.7 2.85-8.4 8.4-.7-5.55-2.85-7.72-8.4-8.4 5.55-.68 7.7-2.85 8.4-8.4Z" fill="url(#psIconStar)"/>
+  <rect x="4.8" y="20.6" width="20" height="3.6" rx="1.8" fill="url(#psIconLine)"/>
+  <rect x="4.8" y="26.8" width="14.4" height="3.6" rx="1.8" fill="url(#psIconLine)"/>
+  <path d="M30.2 22.4c.24 2.1 1.04 2.92 3.12 3.16-2.08.24-2.88 1.06-3.12 3.16-.24-2.1-1.04-2.92-3.12-3.16 2.08-.24 2.88-1.06 3.12-3.16Z" fill="url(#psIconStar)"/>
+</svg>

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Prompt Studio",
+    "description": "Click Optimize in the composer toolbar to refine a draft with the current session model: rewrite a rough request into a clearer, more actionable prompt in Enhance, Concise, or Structured mode. Preview the streamed result, edit it, regenerate, then apply it to the draft. Restore original reverts the change. Nothing is sent automatically. The draft is sent only to the current model provider for this optimization; drafts containing @ references or quoted blocks are not supported.",
+    "detail": "docs/DETAIL.md"
+  }
+}
