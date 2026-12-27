@@ -1,6 +1,6 @@
 {
   "name": "jaduew-dsh-prompt-enhance",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Prompt Studio: refine a DeepSeek Harness composer draft with the current session model, with editable streamed previews, three rewrite modes, and one-click restore.",
   "author": "JadueW (https://github.com/JadueW)",
   "homepage": "https://github.com/JadueW/dsh-prompt-enhance#readme",

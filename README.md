@@ -6,7 +6,7 @@
 
 ## 安装
 
-- **dshmarket**：在 DSH 中打开 dshmarket，搜索 **Prompt Studio / 提示词工坊** 或仓库名 `JadueW/dsh-prompt-enhance` 安装。如果市场里暂时还没有显示，可直接安装下面的 npm 包。
+- **dshmarket**：已在 dshmarket 的 **UI 增强** 分类上架。在 DSH 中打开 dshmarket，搜索 **Prompt Studio / 提示词工坊** 或仓库名 `JadueW/dsh-prompt-enhance` 即可安装；后续版本在「已安装」页检查更新。
 - **npm**：`dsh plugin --profile <profile> add jaduew-dsh-prompt-enhance`（`<profile>` 替换为你使用的 profile，例如 `web` 或 `desktop`）。
 - **源码**：`dsh plugin --profile <profile> add github:JadueW/dsh-prompt-enhance`。
 
@@ -122,6 +122,7 @@ node --check index.js && node --check prompt.js && node --check client.js
 
 ## 更新记录
 
+- **1.2.1** — 已在 dshmarket 上架：更新安装与更新说明，记录市场收录。无功能变更。
 - **1.2.0** — 首次公开发布：GitHub 仓库 `JadueW/dsh-prompt-enhance`，npm 包 `jaduew-dsh-prompt-enhance`；`engines.dsh` 同时支持 DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1`；补齐公开仓库元数据、安装说明和市场截图资源。优化逻辑未变。
 - **1.1.0** — 适配 DeepSeek Harness `0.4.0-alpha.1`：`engines.dsh` 更新为 `^0.4.0-alpha.1`；核对并确认 Host/Client 使用的接口未变；重新加载并实机验证优化、应用与还原。
 - **1.0.0** — 初版，面向 DeepSeek Harness `0.3.0-rc.4`。

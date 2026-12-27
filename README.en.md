@@ -6,7 +6,7 @@ Prompt Studio adds an **Optimize** button to the DeepSeek Harness composer. It r
 
 ## Install
 
-- **dshmarket**: open dshmarket in DSH and search for **Prompt Studio** or `JadueW/dsh-prompt-enhance`. If the listing is not visible yet, install the npm package below.
+- **dshmarket**: listed in dshmarket under **UI Enhancements**. Open dshmarket in DSH and search for **Prompt Studio** or `JadueW/dsh-prompt-enhance` to install; check **Installed** for later updates.
 - **npm**: `dsh plugin --profile <profile> add jaduew-dsh-prompt-enhance` (replace `<profile>` with the profile you use, such as `web` or `desktop`).
 - **Source**: `dsh plugin --profile <profile> add github:JadueW/dsh-prompt-enhance`.
 
@@ -92,6 +92,7 @@ Pre-release live verification (DSH 0.4.0-alpha.1 Desktop, Chinese, current theme
 
 ## Changelog
 
+- **1.2.1** — Listed in dshmarket: refreshed install and update instructions and recorded the marketplace listing. No functional changes.
 - **1.2.0** — First public release: GitHub repository `JadueW/dsh-prompt-enhance`, npm package `jaduew-dsh-prompt-enhance`; `engines.dsh` now accepts DSH `0.3.0-rc.4` and `0.4.0-alpha.1`; public repository metadata, install instructions and marketplace image assets added. Optimization logic unchanged.
 - **1.1.0** — Compatibility update for DeepSeek Harness `0.4.0-alpha.1`: `engines.dsh` is now `^0.4.0-alpha.1`; Host/Client surfaces were rechecked, the bundle was reloaded, and live optimize/apply/restore was verified.
 - **1.0.0** — Initial release for DeepSeek Harness `0.3.0-rc.4`.
