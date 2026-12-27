@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Readable, Writable } from 'node:stream'
 import { once } from 'node:events'
 
-import { Config, DEFAULT_CONFIG, apply, createEnhanceHandler, normalizeConfig, resolveRoute, ROUTE_PATH } from '../index.js'
+import { Config, DEFAULT_CONFIG, apply, createEnhanceHandler, createModesHandler, normalizeConfig, resolveRoute, ROUTE_PATH } from '../index.js'
 
 function makeResponse() {
   const chunks = []
@@ -133,6 +133,8 @@ test('Config validates defaults, overrides, and bounds through its Standard Sche
     maxInputChars: 8_000,
     maxOutputTokens: 1_024,
     temperature: 0.7,
+    useAuxiliaryModel: false,
+    customModes: [],
   })
 
   const invalid = schema.validate({ provider: 7, timeoutMs: 10, maxInputChars: 'lots', temperature: 9 })
@@ -165,18 +167,21 @@ test('resolveRoute prefers a configured pair, then the session model, then the p
     provider: 'session-provider',
     model: 'session-model',
     name: 'Test Model',
+    source: 'session',
     reasoningEffort: 'low',
   })
   assert.deepEqual(await resolveRoute(ctx, config, 'missing'), {
     provider: 'default-provider',
     model: 'default-model',
     name: 'Test Model',
+    source: 'default',
     reasoningEffort: 'low',
   })
   assert.deepEqual(await resolveRoute(ctx, { ...config, provider: 'configured', model: 'chosen' }, 's1'), {
     provider: 'configured',
     model: 'chosen',
     name: 'Test Model',
+    source: 'custom',
     reasoningEffort: 'low',
   })
   // One-sided config is not treated as an override.
@@ -192,7 +197,7 @@ test('resolveRoute degrades when model discovery is unavailable or fails', async
     async resolveModelInfo() { throw new Error('catalog offline') },
   }
   const ctx = makeCtx({ llm: infoFailure, defaultSelection: { provider: 'p', model: 'm' } })
-  assert.deepEqual(await resolveRoute(ctx, normalizeConfig({}), undefined), { provider: 'p', model: 'm', name: 'm' })
+  assert.deepEqual(await resolveRoute(ctx, normalizeConfig({}), undefined), { provider: 'p', model: 'm', name: 'm', source: 'default' })
 })
 
 test('reasoning effort is chosen from advertised light levels rather than assumed', async () => {
@@ -203,6 +208,39 @@ test('reasoning effort is chosen from advertised light levels rather than assume
   const withoutReasoning = makeLlm({ info: { name: 'Plain' } })
   const plainCtx = makeCtx({ llm: withoutReasoning, defaultSelection: { provider: 'p', model: 'm' } })
   assert.equal('reasoningEffort' in await resolveRoute(plainCtx, normalizeConfig({}), undefined), false)
+})
+
+test('the auxiliary task configure policy supplies the reasoning effort for that route', async () => {
+  class FakeAuxiliaryModel {
+    static bindSlot() {
+      return {
+        async resolve() {
+          return {
+            route: { provider: 'aux-provider', model: 'aux-model' },
+            configure(controls, info) {
+              assert.equal(info.reasoning.efforts.some((effort) => effort.id === 'high'), true)
+              return { ...controls, reasoningEffort: 'high' }
+            },
+          }
+        },
+      }
+    }
+  }
+  const llm = makeLlm({ info: { name: 'Aux Model', reasoning: { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'high' }] } } })
+  const base = makeCtx({ llm, defaultSelection: { provider: 'session-provider', model: 'session-model' } })
+  const ctx = {
+    get(name) {
+      if (name === 'auxiliaryModel') return new FakeAuxiliaryModel()
+      return base.get(name)
+    },
+  }
+  assert.deepEqual(await resolveRoute(ctx, normalizeConfig({ useAuxiliaryModel: true }), 's1'), {
+    provider: 'aux-provider',
+    model: 'aux-model',
+    name: 'Aux Model',
+    source: 'auxiliary',
+    reasoningEffort: 'high',
+  })
 })
 
 test('the handler streams NDJSON from the selected Session model and cleans the final response', async () => {
@@ -239,6 +277,7 @@ test('the handler streams NDJSON from the selected Session model and cleans the 
     provider: 'session-provider',
     model: 'session-model',
     name: 'Test Model',
+    source: 'session',
     reasoningEffort: 'low',
   })
   assert.deepEqual(events.filter((event) => event.type === 'delta').map((event) => event.text).join(''), '```markdown\n请说明目标，并列出两项验收标准。\n```')
@@ -380,7 +419,7 @@ test('thrown stream failures, max-token stops, and empty output are errors', asy
   assert.equal(events.some((event) => event.type === 'done'), false)
 })
 
-test('apply registers one authenticated exact route and cleans it up through its effect', () => {
+test('apply registers three authenticated exact routes and cleans them up through its effects', () => {
   const routes = []
   const disposers = []
   let injected
@@ -403,13 +442,18 @@ test('apply registers one authenticated exact route and cleans it up through its
   }
   apply(ctx, { timeoutMs: 30_000 })
   assert.deepEqual(injected, ['webServer'])
-  assert.equal(routes.length, 1)
-  assert.equal(routes[0].kind, 'exact')
-  assert.equal(routes[0].path, ROUTE_PATH)
-  assert.equal(typeof routes[0].handler, 'function')
-  assert.equal(routes[0].auth, undefined, 'WebServer default auth: required')
-  assert.equal(disposers.length, 1)
-  disposers[0]()
+  assert.equal(routes.length, 3)
+  assert.deepEqual(routes.map((route) => route.path), [ROUTE_PATH, '/prompt-studio/api/modes', '/prompt-studio/api/context'])
+  for (const route of routes) {
+    assert.equal(route.kind, 'exact')
+    assert.equal(typeof route.handler, 'function')
+    assert.equal(route.auth, undefined, 'WebServer default auth: required')
+  }
+  assert.equal(disposers.length, 3)
+  for (const dispose of [...disposers]) {
+    assert.equal(typeof dispose, 'function')
+    dispose()
+  }
 })
 
 test('the raw HTTP envelope is JSON for pre-stream failures', async () => {
@@ -463,4 +507,37 @@ test('a timeout while streaming produces one timeout error frame and stops the c
   assert.equal(events.at(-1).error.code, 'timeout')
   assert.equal(events.filter((event) => event.type === 'done').length, 0)
   assert.equal(aborted, true)
+})
+
+test('a single context item over the per-item limit is rejected before reaching the model', async () => {
+  let streamed = 0
+  const llm = makeLlm({ chunks: [], onStream: () => { streamed += 1 } })
+  const handler = createEnhanceHandler(makeCtx({ llm, defaultSelection: { provider: 'p', model: 'm' } }), {})
+  const response = await invoke(handler, makeRequest({
+    text: 'draft',
+    context: [{ kind: 'snippet', label: 'too big', text: 'x'.repeat(4001) }],
+  }))
+  assert.equal(response.status, 413)
+  assert.equal(response.json().error.code, 'context_too_long')
+  assert.equal(response.json().error.details.maxContextItemChars, 4000)
+  assert.equal(streamed, 0)
+})
+
+test('mode metadata does not offer auxiliary routing when provider and model are pinned', async () => {
+  class FakeAuxiliaryModel {
+    static bindSlot() { return { resolve: async () => ({ route: { provider: 'aux', model: 'fast' } }) } }
+  }
+  const base = makeCtx({ llm: makeLlm(), defaultSelection: { provider: 'p', model: 'm' } })
+  const ctx = {
+    get(name) {
+      if (name === 'auxiliaryModel') return new FakeAuxiliaryModel()
+      return base.get(name)
+    },
+  }
+  let response = await invoke(createModesHandler(ctx, { provider: 'pinned-provider', model: 'pinned-model' }), makeRequest(undefined, { method: 'GET' }))
+  assert.equal(response.status, 200)
+  assert.equal(response.json().auxiliaryAvailable, false)
+  response = await invoke(createModesHandler(ctx, {}), makeRequest(undefined, { method: 'GET' }))
+  assert.equal(response.status, 200)
+  assert.equal(response.json().auxiliaryAvailable, true)
 })

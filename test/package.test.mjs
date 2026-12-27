@@ -10,7 +10,7 @@ const packageJson = readJson('package.json')
 
 test('manifest declares the bundle, client entry, locales, and icon that exist on disk', () => {
   assert.equal(packageJson.name, 'jaduew-dsh-prompt-enhance')
-  assert.equal(packageJson.version, '1.2.1')
+  assert.equal(packageJson.version, '1.3.0')
   assert.equal(packageJson.private, undefined)
   assert.equal(packageJson.repository.url, 'git+https://github.com/JadueW/dsh-prompt-enhance.git')
   assert.equal(packageJson.homepage, 'https://github.com/JadueW/dsh-prompt-enhance#readme')

@@ -7,17 +7,29 @@
  */
 
 import {
+  CLARIFY_SYSTEM_PROMPT,
+  PROMPT_LIMITS,
   SYSTEM_PROMPT,
+  buildClarifyMessage,
   buildUserMessage,
   cleanErrorMessage,
   countChars,
   finalizeEnhanced,
+  normalizeClarifyAnswers,
+  normalizeContext,
   normalizeMode,
+  normalizeCustomModes,
+  parseClarification,
+  validateCustomModes,
 } from './prompt.js'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import path from 'node:path'
 
 export const name = 'dsh-prompt-studio'
 
 export const ROUTE_PATH = '/prompt-studio/api/enhance'
+export const MODES_PATH = '/prompt-studio/api/modes'
+export const CONTEXT_PATH = '/prompt-studio/api/context'
 
 export const DEFAULT_CONFIG = Object.freeze({
   provider: '',
@@ -26,6 +38,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxInputChars: 12_000,
   maxOutputTokens: 4_096,
   temperature: 0.3,
+  useAuxiliaryModel: false,
+  customModes: [],
 })
 
 const LIMITS = Object.freeze({
@@ -36,6 +50,7 @@ const LIMITS = Object.freeze({
 })
 
 const MAX_REQUEST_BYTES = 512 * 1024
+const MAX_CONTEXT_FILE_BYTES = 64 * 1024
 
 function configIssue(path, message) {
   return { message, path: [{ key: path }] }
@@ -78,6 +93,20 @@ export const Config = {
         result[key] = number
       }
 
+      if (value.useAuxiliaryModel !== undefined) {
+        if (typeof value.useAuxiliaryModel !== 'boolean') {
+          issues.push(configIssue('useAuxiliaryModel', 'useAuxiliaryModel must be a boolean.'))
+        } else {
+          result.useAuxiliaryModel = value.useAuxiliaryModel
+        }
+      }
+
+      if (value.customModes !== undefined) {
+        const checked = validateCustomModes(value.customModes)
+        for (const issue of checked.issues) issues.push(configIssue(issue.path, issue.message))
+        result.customModes = checked.modes
+      }
+
       return issues.length > 0 ? { issues } : { value: result }
     },
   },
@@ -97,6 +126,8 @@ export function normalizeConfig(value) {
       result[key] = number
     }
   }
+  if (typeof value.useAuxiliaryModel === 'boolean') result.useAuxiliaryModel = value.useAuxiliaryModel
+  if (value.customModes !== undefined) result.customModes = normalizeCustomModes(value.customModes)
   return result
 }
 
@@ -193,16 +224,48 @@ function chooseReasoningEffort(info) {
   return undefined
 }
 
+const auxiliarySlots = new WeakMap()
+
+/**
+ * Bind our optional auxiliary task through the installed AuxiliaryModel class.
+ * The class is reached through the live service because plugin bundles do not
+ * need to import a DSH-internal package. On 0.3, or when the service is absent,
+ * callers fall back to the primary/session model.
+ */
+function getAuxiliarySlot(ctx) {
+  if (!ctx || (typeof ctx !== 'object' && typeof ctx !== 'function')) return null
+  if (auxiliarySlots.has(ctx)) return auxiliarySlots.get(ctx)
+  const service = ctx.get?.('auxiliaryModel')
+  const bindSlot = service && service.constructor && service.constructor.bindSlot
+  if (typeof bindSlot !== 'function') return null
+  try {
+    const slot = bindSlot.call(service.constructor, ctx, {
+      id: 'prompt-studio',
+      label: { en: 'Prompt Studio', zh: '提示词工坊' },
+      defaultModel: 'auxiliary',
+      defaultEffort: 'lowest',
+    }, 'builtin')
+    if (!slot || typeof slot.resolve !== 'function') return null
+    auxiliarySlots.set(ctx, slot)
+    return slot
+  } catch {
+    return null
+  }
+}
+
 /**
  * Resolve the model route for this request:
  * row provider/model (only when both are set) → the Session's current model →
- * the profile's default model for new Sessions.
+ * the profile's default model for new Sessions. When requested through the
+ * official auxiliary-model task slot, the task may redirect that primary route.
  */
-export async function resolveRoute(ctx, config, sessionId, signal) {
+export async function resolveRoute(ctx, config, sessionId, signal, options = {}) {
   let selection
+  let source = 'default'
   if (sessionId) {
     try {
       selection = ctx.get?.('agents')?.get?.(sessionId)?.model?.current?.()
+      if (selection) source = 'session'
     } catch {
       // A stale or malformed Session id falls through to the profile default.
     }
@@ -216,21 +279,57 @@ export async function resolveRoute(ctx, config, sessionId, signal) {
   }
 
   const override = Boolean(config.provider && config.model)
-  const provider = override ? config.provider : selection?.provider
-  const model = override ? config.model : selection?.model
+  let provider = override ? config.provider : selection?.provider
+  let model = override ? config.model : selection?.model
   if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') return undefined
+  if (override) source = 'custom'
+
+  const useAuxiliary = !override && (typeof options.useAuxiliaryModel === 'boolean'
+    ? options.useAuxiliaryModel
+    : Boolean(config.useAuxiliaryModel))
+  let auxiliaryConfigure
+  if (useAuxiliary) {
+    const slot = getAuxiliarySlot(ctx)
+    if (slot) {
+      let chosen
+      try {
+        chosen = await slot.resolve({ provider, model }, signal)
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason ?? error
+        throw error
+      }
+      if (chosen && chosen.route && typeof chosen.route.provider === 'string' && typeof chosen.route.model === 'string') {
+        provider = chosen.route.provider
+        model = chosen.route.model
+        source = 'auxiliary'
+        if (typeof chosen.configure === 'function') auxiliaryConfigure = chosen.configure
+      }
+    }
+  }
 
   let modelName = model
   let reasoningEffort
   const llm = ctx.get?.('llm')
+  let info
   if (llm && typeof llm.resolveModelInfo === 'function') {
     try {
-      const info = await llm.resolveModelInfo(provider, model, signal)
+      info = await llm.resolveModelInfo(provider, model, signal)
       if (info && typeof info.name === 'string' && info.name !== '') modelName = info.name
-      reasoningEffort = chooseReasoningEffort(info)
     } catch {
       if (signal?.aborted) throw signal.reason ?? new Error('Request aborted')
       // Discovery is optional. A route that cannot be inspected may still stream.
+    }
+  }
+  if (info) {
+    if (auxiliaryConfigure) {
+      // Honor the task row's configured effort policy (shared model effort,
+      // task override, or the declared "lowest" default). An explicitly
+      // unsupported override rejects here rather than silently using another
+      // effort or provider.
+      const controls = auxiliaryConfigure({}, info)
+      if (controls && typeof controls.reasoningEffort === 'string') reasoningEffort = controls.reasoningEffort
+    } else {
+      reasoningEffort = chooseReasoningEffort(info)
     }
   }
 
@@ -238,6 +337,7 @@ export async function resolveRoute(ctx, config, sessionId, signal) {
     provider,
     model,
     name: modelName,
+    source,
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
   }
 }
@@ -277,6 +377,14 @@ export function createEnhanceHandler(ctx, config = {}) {
       return
     }
 
+    const action = payload.action === undefined || payload.action === 'enhance'
+      ? 'enhance'
+      : payload.action === 'clarify' ? 'clarify' : null
+    if (action === null) {
+      sendJson(res, 400, { error: failure('invalid_request', 'action must be "enhance" or "clarify".') })
+      return
+    }
+
     const text = typeof payload.text === 'string' ? payload.text : ''
     if (text.trim() === '') {
       sendJson(res, 400, { error: failure('empty_input', 'Write a draft before optimizing it.') })
@@ -293,10 +401,49 @@ export function createEnhanceHandler(ctx, config = {}) {
       return
     }
 
-    const mode = normalizeMode(payload.mode)
+    const mode = normalizeMode(payload.mode, options.customModes)
     const sessionId = typeof payload.sessionId === 'string' && payload.sessionId.length <= 256
       ? payload.sessionId
       : undefined
+    const feedback = typeof payload.feedback === 'string' ? payload.feedback.trim() : ''
+    if (countChars(feedback) > PROMPT_LIMITS.feedbackChars) {
+      sendJson(res, 413, { error: failure('feedback_too_long', `Feedback must be at most ${PROMPT_LIMITS.feedbackChars} characters.`, { maxFeedbackChars: PROMPT_LIMITS.feedbackChars }) })
+      return
+    }
+    const previous = typeof payload.previous === 'string' ? payload.previous : ''
+    if (countChars(previous) > PROMPT_LIMITS.previousChars) {
+      sendJson(res, 413, { error: failure('previous_too_long', 'The previous rewrite is too long to revise.', { maxPreviousChars: PROMPT_LIMITS.previousChars }) })
+      return
+    }
+    if (payload.context !== undefined && !Array.isArray(payload.context)) {
+      sendJson(res, 400, { error: failure('invalid_request', 'context must be an array.') })
+      return
+    }
+    const rawContext = Array.isArray(payload.context) ? payload.context : []
+    if (rawContext.length > PROMPT_LIMITS.contextItems) {
+      sendJson(res, 413, { error: failure('context_too_long', `At most ${PROMPT_LIMITS.contextItems} context items are allowed.`, { maxContextItems: PROMPT_LIMITS.contextItems }) })
+      return
+    }
+    let rawContextChars = 0
+    for (const item of rawContext) {
+      if (item && typeof item === 'object' && typeof item.text === 'string') {
+        const itemChars = countChars(item.text)
+        if (itemChars > PROMPT_LIMITS.contextItemChars) {
+          sendJson(res, 413, { error: failure('context_too_long', `One context item must be at most ${PROMPT_LIMITS.contextItemChars} characters.`, { maxContextItemChars: PROMPT_LIMITS.contextItemChars }) })
+          return
+        }
+        rawContextChars += itemChars
+      }
+    }
+    if (rawContextChars > PROMPT_LIMITS.contextChars) {
+      sendJson(res, 413, { error: failure('context_too_long', `Reference context must be at most ${PROMPT_LIMITS.contextChars} characters in total.`, { maxContextChars: PROMPT_LIMITS.contextChars }) })
+      return
+    }
+    const context = normalizeContext(rawContext)
+    const clarifyAnswers = action === 'enhance' ? normalizeClarifyAnswers(payload.clarifyAnswers) : []
+    const useAuxiliaryModel = typeof payload.useAuxiliaryModel === 'boolean'
+      ? payload.useAuxiliaryModel
+      : options.useAuxiliaryModel
 
     const abort = new AbortController()
     let timedOut = false
@@ -320,7 +467,7 @@ export function createEnhanceHandler(ctx, config = {}) {
 
       let route
       try {
-        route = await abortable(resolveRoute(ctx, options, sessionId, abort.signal), abort.signal)
+        route = await abortable(resolveRoute(ctx, options, sessionId, abort.signal, { useAuxiliaryModel }), abort.signal)
       } catch (error) {
         if (timedOut) {
           sendJson(res, 504, { error: timeoutFailure(options.timeoutMs) })
@@ -347,16 +494,28 @@ export function createEnhanceHandler(ctx, config = {}) {
       res.flushHeaders?.()
       writeEvent(res, {
         type: 'start',
+        action,
         mode,
         model: {
           provider: route.provider,
           model: route.model,
           name: route.name,
+          source: route.source,
           ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
         },
         maxInputChars: options.maxInputChars,
       })
 
+      const system = action === 'clarify' ? CLARIFY_SYSTEM_PROMPT : SYSTEM_PROMPT
+      const userText = action === 'clarify'
+        ? buildClarifyMessage(text, mode, { customModes: options.customModes, context })
+        : buildUserMessage(text, mode, {
+            customModes: options.customModes,
+            context,
+            feedback,
+            previous,
+            clarifyAnswers,
+          })
       let raw = ''
       let failureReason
       let finishKind
@@ -365,9 +524,9 @@ export function createEnhanceHandler(ctx, config = {}) {
           provider: route.provider,
           model: route.model,
           ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
-          system: SYSTEM_PROMPT,
+          system,
           messages: [
-            { role: 'user', content: [{ type: 'text', text: buildUserMessage(text, mode) }] },
+            { role: 'user', content: [{ type: 'text', text: userText }] },
           ],
           temperature: options.temperature,
           maxTokens: options.maxOutputTokens,
@@ -421,6 +580,16 @@ export function createEnhanceHandler(ctx, config = {}) {
         return
       }
 
+      if (action === 'clarify') {
+        const parsed = parseClarification(raw)
+        if (!parsed.ok) {
+          writeEvent(res, { type: 'error', error: failure('clarify_failed', parsed.error) })
+          return
+        }
+        writeEvent(res, { type: 'done', action: 'clarify', questions: parsed.questions })
+        return
+      }
+
       const final = finalizeEnhanced(raw)
       if (!final.ok) {
         writeEvent(res, { type: 'error', error: failure(final.code, final.error) })
@@ -464,6 +633,153 @@ export function createEnhanceHandler(ctx, config = {}) {
   }
 }
 
+/** Safe, read-only capabilities and limits for the Client. */
+export function createModesHandler(ctx, config = {}) {
+  const options = normalizeConfig(config)
+  return (req, res) => {
+    if (req.method !== 'GET') {
+      res.writeHead(405, { allow: 'GET', 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    sendJson(res, 200, {
+      customModes: options.customModes.map(({ id, name, description }) => ({ id, name, description })),
+      // An explicit provider+model pair always wins, so do not offer a toggle
+      // that could not change the route.
+      auxiliaryAvailable: !(options.provider && options.model) && getAuxiliarySlot(ctx) !== null,
+      defaultUseAuxiliary: options.useAuxiliaryModel,
+      limits: {
+        contextItems: PROMPT_LIMITS.contextItems,
+        contextChars: PROMPT_LIMITS.contextChars,
+        contextItemChars: PROMPT_LIMITS.contextItemChars,
+        feedbackChars: PROMPT_LIMITS.feedbackChars,
+      },
+    })
+  }
+}
+
+/**
+ * Read one explicitly chosen UTF-8 file from the current session's local
+ * workspace. This route never scans directories and never accepts paths that
+ * escape the session working directory. Remote execution hosts are rejected.
+ */
+export function createContextHandler(ctx) {
+  async function handle(req, res) {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { allow: 'POST', 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    if (!contentTypeOf(req).includes('application/json')) {
+      sendJson(res, 415, { error: failure('unsupported_media_type', 'Send the request as application/json.') })
+      return
+    }
+    let payload
+    try {
+      payload = await readBody(req)
+    } catch (error) {
+      const issue = error && typeof error.code === 'string' ? error : failure('invalid_request', cleanErrorMessage(error))
+      sendJson(res, issue.code === 'body_too_large' ? 413 : 400, { error: issue })
+      return
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      sendJson(res, 400, { error: failure('invalid_request', 'The request body must be a JSON object.') })
+      return
+    }
+    const sessionId = typeof payload.sessionId === 'string' && payload.sessionId.length <= 256 ? payload.sessionId : ''
+    const requested = typeof payload.path === 'string' ? payload.path.trim() : ''
+    if (sessionId === '' || requested === '' || requested.length > 512 || requested.includes('\0')) {
+      sendJson(res, 400, { error: failure('invalid_request', 'Provide a session id and a workspace file path.') })
+      return
+    }
+
+    const wd = ctx.get?.('workingDirectory')
+    const agent = ctx.get?.('agents')?.get?.(sessionId)
+    let cwd = ''
+    let remote = false
+    try {
+      if (agent && agent.session && wd) {
+        cwd = wd.get?.(agent.session) || ''
+        remote = Boolean(wd.host?.(agent.session))
+      }
+    } catch {
+      cwd = ''
+    }
+    if (remote) {
+      sendJson(res, 503, { error: failure('context_unavailable', 'File context is currently available for local workspaces only.') })
+      return
+    }
+    if (cwd === '') {
+      sendJson(res, 503, { error: failure('context_unavailable', 'The current workspace directory is unavailable.') })
+      return
+    }
+
+    const absolute = path.isAbsolute(requested) ? path.resolve(requested) : path.resolve(cwd, requested)
+    const relative = path.relative(cwd, absolute)
+    if (relative === '' || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      sendJson(res, 400, { error: failure('context_outside_workspace', 'Choose a file inside the current workspace.') })
+      return
+    }
+
+    try {
+      const cwdReal = await realpath(cwd)
+      const real = await realpath(absolute)
+      const realRelative = path.relative(cwdReal, real)
+      if (realRelative === '' || realRelative === '..' || realRelative.startsWith(`..${path.sep}`) || path.isAbsolute(realRelative)) {
+        sendJson(res, 400, { error: failure('context_outside_workspace', 'Choose a file inside the current workspace.') })
+        return
+      }
+      const info = await stat(real)
+      if (!info.isFile()) {
+        sendJson(res, 400, { error: failure('context_not_file', 'Only regular files can be added as context.') })
+        return
+      }
+      if (info.size > MAX_CONTEXT_FILE_BYTES) {
+        sendJson(res, 413, { error: failure('context_too_large', 'That file is too large to add as reference context.', { maxBytes: MAX_CONTEXT_FILE_BYTES }) })
+        return
+      }
+      const bytes = await readFile(real)
+      if (bytes.length > MAX_CONTEXT_FILE_BYTES) {
+        sendJson(res, 413, { error: failure('context_too_large', 'That file is too large to add as reference context.', { maxBytes: MAX_CONTEXT_FILE_BYTES }) })
+        return
+      }
+      if (bytes.includes(0)) {
+        sendJson(res, 415, { error: failure('context_binary', 'Binary files cannot be added as reference context.') })
+        return
+      }
+      const text = bytes.toString('utf8').replace(/\r\n?/g, '\n').trim()
+      if (text === '') {
+        sendJson(res, 400, { error: failure('context_empty', 'That file is empty.') })
+        return
+      }
+      const limit = PROMPT_LIMITS.contextItemChars
+      const truncated = countChars(text) > limit
+      const clipped = truncated ? Array.from(text).slice(0, limit).join('').trim() : text
+      sendJson(res, 200, {
+        label: path.basename(absolute),
+        path: relative.split(path.sep).join('/'),
+        text: clipped,
+        bytes: Buffer.byteLength(clipped, 'utf8'),
+        fileBytes: info.size,
+        truncated,
+      })
+    } catch (error) {
+      if (error && error.code === 'ENOENT') {
+        sendJson(res, 404, { error: failure('context_not_found', 'That file was not found in the current workspace.') })
+        return
+      }
+      sendJson(res, 503, { error: failure('context_unavailable', cleanErrorMessage(error, 'Could not read that workspace file.')) })
+    }
+  }
+
+  return (req, res) => {
+    void handle(req, res).catch((error) => {
+      if (res.writableEnded || res.destroyed) return
+      sendJson(res, 500, { error: failure('internal_error', cleanErrorMessage(error, 'Prompt Studio could not read that file.')) })
+    })
+  }
+}
+
 export function apply(ctx, config = {}) {
   const options = normalizeConfig(config)
   // The UI route is optional: a Host composition without a Web/Desktop server
@@ -476,6 +792,22 @@ export function apply(ctx, config = {}) {
         handler: createEnhanceHandler(ctx, options),
       }),
       'prompt-studio: authenticated enhancement route',
+    )
+    scope.effect(
+      () => scope.webServer.register({
+        kind: 'exact',
+        path: MODES_PATH,
+        handler: createModesHandler(ctx, options),
+      }),
+      'prompt-studio: read-only mode metadata route',
+    )
+    scope.effect(
+      () => scope.webServer.register({
+        kind: 'exact',
+        path: CONTEXT_PATH,
+        handler: createContextHandler(ctx),
+      }),
+      'prompt-studio: explicit workspace context route',
     )
   })
 }

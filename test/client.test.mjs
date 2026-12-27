@@ -6,6 +6,10 @@ import vm from 'node:vm'
 const clientSource = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
+// Values created inside the vm context carry that realm's prototypes; compare
+// them through plain JSON so deepStrictEqual checks structure, not realms.
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
 function extractCopy(tag) {
   const startMarker = `/* COPY:${tag}:start */`
   const endMarker = `/* COPY:${tag}:end */`
@@ -47,6 +51,8 @@ function loadClient(source = clientSource) {
     document,
     console,
     TextDecoder,
+    TextEncoder,
+    CustomEvent,
     AbortController,
     fetch: async () => { throw new Error('not called') },
     setTimeout,
@@ -74,7 +80,7 @@ function loadClient(source = clientSource) {
 function loadClientInternals() {
   const needle = "    return { inject: ['slots', 'locale'], apply }"
   assert.equal(clientSource.split(needle).length - 1, 1, 'test seam: plugin return must stay recognizable')
-  const patched = clientSource.replace(needle, "    return { inject: ['slots', 'locale'], apply, __test: { normalizeMode, countChars, normalizeClientError, describeError, requestEnhancement, readNdjson } }")
+  const patched = clientSource.replace(needle, "    return { inject: ['slots', 'locale'], apply, __test: { normalizeMode, isMode, normalizeClientModes, normalizeLimits, normalizeModeMeta, countChars, normalizeClientError, describeError, requestEnhancement, requestModes, requestContext, readNdjson, computeDiff, buildClarifyAnswerList, buildContextPayload, registerShortcutCommand } }")
   const loaded = loadClient(patched)
   assert.ok(loaded.plugin.__test)
   return { ...loaded, test: loaded.plugin.__test }
@@ -310,4 +316,250 @@ test('requestEnhancement rethrows an aborted fetch without masking it as a conne
     test.requestEnhancement({ text: 'x', mode: 'enhance', signal: controller.signal, onEvent() {} }),
     (error) => error.name === 'AbortError',
   )
+})
+
+test('requestEnhancement sends optional revision, context, clarification, and auxiliary fields only when supplied', async () => {
+  const { test, context } = loadClientInternals()
+  const calls = []
+  context.fetch = async (url, init) => {
+    calls.push({ url, init })
+    return ndjsonResponse(['{"type":"done","action":"clarify","questions":[]}\n'])
+  }
+  const customModes = [{ id: 'friendly', name: 'Friendly', description: 'Warmer tone', guidance: 'Be warm.' }]
+  await test.requestEnhancement({
+    action: 'clarify',
+    text: 'draft',
+    mode: 'friendly',
+    sessionId: 's1',
+    feedback: '  keep it short  ',
+    previous: 'previous rewrite',
+    context: [{ kind: 'file', label: 'AGENTS.md', text: 'rules' }],
+    clarifyAnswers: [{ question: 'Which format?', selected: ['Table'] }],
+    useAuxiliaryModel: true,
+    customModes,
+    signal: new AbortController().signal,
+    onEvent() {},
+  })
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    text: 'draft',
+    mode: 'friendly',
+    sessionId: 's1',
+    action: 'clarify',
+    feedback: 'keep it short',
+    previous: 'previous rewrite',
+    context: [{ kind: 'file', label: 'AGENTS.md', text: 'rules' }],
+    clarifyAnswers: [{ question: 'Which format?', selected: ['Table'] }],
+    useAuxiliaryModel: true,
+  })
+  // Unknown custom modes still normalize to the built-in safe default.
+  await test.requestEnhancement({
+    text: 'draft', mode: 'unknown-mode', signal: new AbortController().signal, onEvent() {},
+  })
+  assert.equal(JSON.parse(calls[1].init.body).mode, 'enhance')
+  assert.equal('feedback' in JSON.parse(calls[1].init.body), false)
+  assert.equal('useAuxiliaryModel' in JSON.parse(calls[1].init.body), false)
+})
+
+test('mode metadata and client-side limits are normalized defensively', () => {
+  const { test } = loadClientInternals()
+  const modes = test.normalizeClientModes([
+    { id: 'friendly', name: 'Friendly', description: 'Warmer tone', guidance: 'ignored in metadata' },
+    { id: 'Friendly', name: 'Bad', description: 'x' },
+    { id: 'enhance', name: 'Hijack', description: 'x' },
+    { id: 'a', name: 'Too short', description: 'x' },
+    { id: 'friendly', name: 'Duplicate', description: 'x' },
+    null,
+    { id: 'short', name: '  Short  ', description: '  Brief  ' },
+  ])
+  assert.deepEqual(plain(modes), [
+    { id: 'friendly', name: 'Friendly', description: 'Warmer tone' },
+    { id: 'short', name: 'Short', description: 'Brief' },
+  ])
+  assert.equal(test.isMode('friendly', modes), true)
+  assert.equal(test.isMode('friendly'), false)
+  assert.equal(test.normalizeMode('friendly', modes), 'friendly')
+  assert.equal(test.normalizeMode('enhance', modes), 'enhance')
+  const meta = test.normalizeModeMeta({
+    customModes: modes,
+    auxiliaryAvailable: true,
+    defaultUseAuxiliary: true,
+    limits: { contextItems: 99, contextChars: 3000, contextItemChars: 0, feedbackChars: 'lots' },
+  })
+  assert.equal(meta.auxiliaryAvailable, true)
+  assert.equal(meta.defaultUseAuxiliary, true)
+  assert.deepEqual(plain(meta.limits), { contextItems: 4, contextChars: 3000, contextItemChars: 4000, feedbackChars: 4000 })
+  assert.deepEqual(plain(test.normalizeModeMeta(undefined)), {
+    customModes: [],
+    auxiliaryAvailable: false,
+    defaultUseAuxiliary: false,
+    limits: { contextItems: 4, contextChars: 8000, contextItemChars: 4000, feedbackChars: 4000 },
+  })
+  assert.deepEqual(plain(test.normalizeLimits({ contextItems: -2, contextChars: 'x' })), {
+    contextItems: 4, contextChars: 8000, contextItemChars: 4000, feedbackChars: 4000,
+  })
+})
+
+test('computeDiff reconstructs both sides and highlights added and removed text', () => {
+  const { test } = loadClientInternals()
+  const before = '请说明目标，并列出两项验收标准。'
+  const after = '请说明目标、范围，并列出三项验收标准。'
+  const segments = test.computeDiff(before, after)
+  assert.equal(segments.filter((segment) => segment.type !== 'added').map((segment) => segment.text).join(''), before)
+  assert.equal(segments.filter((segment) => segment.type !== 'removed').map((segment) => segment.text).join(''), after)
+  assert.ok(segments.some((segment) => segment.type === 'added' && segment.text.includes('范围')))
+  assert.ok(segments.some((segment) => segment.type === 'removed' && segment.text.includes('两')))
+  assert.ok(segments.some((segment) => segment.type === 'added' && segment.text.includes('三')))
+  assert.deepEqual(plain(test.computeDiff('same text', 'same text')), [{ type: 'same', text: 'same text' }])
+  assert.deepEqual(plain(test.computeDiff('', 'new')), [{ type: 'added', text: 'new' }])
+  assert.deepEqual(plain(test.computeDiff('old', '')), [{ type: 'removed', text: 'old' }])
+  // Oversized middles take the linear fallback but still reconstruct exactly.
+  const left = 'a '.repeat(2000)
+  const right = 'b '.repeat(2000)
+  const large = test.computeDiff(left, right)
+  assert.equal(large.filter((segment) => segment.type !== 'added').map((segment) => segment.text).join(''), left)
+  assert.equal(large.filter((segment) => segment.type !== 'removed').map((segment) => segment.text).join(''), right)
+})
+
+test('clarification answers and context payloads are built from the current panel state only', () => {
+  const { test } = loadClientInternals()
+  const questions = [
+    { id: 'q1', question: 'Which format?', options: [{ label: 'Table' }, { label: 'List' }] },
+    { id: 'q2', question: 'Anything else?' },
+    { id: 'q3', question: 'Skipped?' },
+  ]
+  assert.deepEqual(plain(test.buildClarifyAnswerList(questions, {
+    q1: { selected: ['Table'], custom: '  with a caption  ' },
+    q2: { selected: [], custom: '   ' },
+    q3: { selected: [], custom: 'Use the existing style' },
+  })), [
+    { question: 'Which format?', selected: ['Table'], custom: 'with a caption' },
+    { question: 'Skipped?', custom: 'Use the existing style' },
+  ])
+  assert.deepEqual(plain(test.buildClarifyAnswerList(questions, {})), [])
+  assert.deepEqual(plain(test.buildContextPayload([
+    { kind: 'file', label: 'AGENTS.md', path: 'AGENTS.md', text: 'rules', bytes: 5 },
+    { kind: 'snippet', label: 'Snippet', text: '  example  ' },
+    { kind: 'file', label: '', text: 'missing label' },
+  ])), [
+    { kind: 'file', label: 'AGENTS.md', text: 'rules' },
+    { kind: 'snippet', label: 'Snippet', text: '  example  ' },
+  ])
+  assert.equal(test.buildContextPayload(Array.from({ length: 8 }, (_, index) => ({ label: `l${index}`, text: 'x' }))).length, 4)
+})
+
+test('new error codes have localized descriptions and context reads map server errors', async () => {
+  const { test, context } = loadClientInternals()
+  const en = extractCopy('en')
+  const t = (key, params) => {
+    let text = en[key] ?? key
+    if (params) text = text.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match))
+    return text
+  }
+  assert.equal(test.describeError({ code: 'feedback_too_long', details: { maxFeedbackChars: 4000 } }, t), 'Feedback exceeds the 4000-character limit.')
+  assert.equal(test.describeError({ code: 'previous_too_long', details: { maxPreviousChars: 20000 } }, t), 'The previous result exceeds the 20000-character limit and cannot be revised. Shorten it and try again.')
+  assert.equal(test.describeError({ code: 'context_too_long', details: { maxContextChars: 8000 } }, t), 'Reference context exceeds the limit (8000 characters). Remove some content and try again.')
+  assert.equal(test.describeError({ code: 'clarify_failed' }, t), 'The model did not return a readable question list. Please try again.')
+  assert.equal(test.describeError({ code: 'context_outside_workspace' }, t), 'Only files inside the current workspace can be added.')
+  assert.equal(test.describeError({ code: 'context_not_found' }, t), 'That file was not found in the current workspace.')
+  assert.equal(test.describeError({ code: 'context_binary' }, t), 'Binary files cannot be added.')
+  assert.equal(test.describeError({ code: 'context_count', details: { max: 4 } }, t), 'At most 4 context items can be added.')
+  assert.equal(test.describeError({ code: 'context_total_too_long', details: { max: 8000 } }, t), 'Reference context can hold at most 8000 characters in total. Remove some content first.')
+
+  const calls = []
+  context.fetch = async (url, init) => {
+    calls.push({ url, init })
+    return new Response(JSON.stringify({ label: 'AGENTS.md', path: 'AGENTS.md', text: 'rules', bytes: 5, fileBytes: 5, truncated: false }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  const result = await test.requestContext({ sessionId: 's1', path: 'AGENTS.md', signal: new AbortController().signal })
+  assert.equal(calls[0].url, '/prompt-studio/api/context')
+  assert.equal(calls[0].init.method, 'POST')
+  assert.deepEqual(JSON.parse(calls[0].init.body), { sessionId: 's1', path: 'AGENTS.md' })
+  assert.equal(result.text, 'rules')
+
+  context.fetch = async () => new Response(JSON.stringify({ error: { code: 'context_outside_workspace', message: 'outside' } }), {
+    status: 400, headers: { 'content-type': 'application/json' },
+  })
+  await assert.rejects(test.requestContext({ sessionId: 's1', path: '../secret', signal: new AbortController().signal }), (error) => error.code === 'context_outside_workspace')
+
+  context.fetch = async () => new Response('missing', { status: 404, headers: { 'content-type': 'text/plain' } })
+  await assert.rejects(test.requestContext({ sessionId: 's1', path: 'x', signal: new AbortController().signal }), (error) => error.code === 'context_unavailable')
+
+  let modesUrl
+  context.fetch = async (url) => {
+    modesUrl = url
+    return new Response('{"customModes":[],"auxiliaryAvailable":true,"defaultUseAuxiliary":true,"limits":{"contextItems":3}}', {
+    status: 200, headers: { 'content-type': 'application/json' },
+    })
+  }
+  const meta = await test.requestModes(new AbortController().signal)
+  assert.equal(modesUrl, '/prompt-studio/api/modes')
+  assert.equal(meta.auxiliaryAvailable, true)
+  assert.equal(meta.limits.contextItems, 3)
+  context.fetch = async () => new Response('nope', { status: 404, headers: { 'content-type': 'text/plain' } })
+  await assert.rejects(test.requestModes(new AbortController().signal), (error) => error.code === 'modes_unavailable')
+})
+
+test('the optional shortcut command is scoped to a composer card and never steals other keys', () => {
+  const { test, document } = loadClientInternals()
+  const registered = []
+  const ctx = {
+    locale: { getSnapshot: () => ({ active: 'zh-CN' }) },
+    shortcuts: {
+      register(command) {
+        registered.push(command)
+        return () => {}
+      },
+    },
+  }
+  const dispose = test.registerShortcutCommand(ctx)
+  assert.equal(typeof dispose, 'function')
+  assert.equal(registered.length, 1)
+  const command = registered[0]
+  assert.equal(command.id, 'prompt-studio.optimize')
+  assert.equal(command.label(), '优化提示词')
+  assert.deepEqual(plain(command.regions), ['editable'])
+  // DSH has no Web-Linux profile: declaring web:linux makes the whole command
+  // invalid (unsupported-browser), so only the five supported profiles appear.
+  for (const profile of ['desktop:macos', 'desktop:windows', 'desktop:linux', 'web:macos', 'web:windows']) {
+    assert.deepEqual(plain(command.defaults[profile]), { code: 'KeyE', modifiers: ['primary', 'alt'] })
+  }
+  assert.equal('web:linux' in command.defaults, false)
+
+  const card = {}
+  const targetInCard = { closest: (selector) => (selector === '[data-composer-card]' ? card : null) }
+  const handled = command.resolve({ target: targetInCard })
+  assert.equal(handled.status, 'handled')
+  assert.equal(typeof handled.run, 'function')
+  assert.deepEqual(plain(command.resolve({ target: null })), { status: 'pass' })
+  assert.deepEqual(plain(command.resolve({ target: { closest: () => null } })), { status: 'pass' })
+
+  const dispatched = []
+  document.dispatchEvent = (event) => dispatched.push(event)
+  handled.run()
+  assert.equal(dispatched.length, 1)
+  assert.equal(dispatched[0].type, 'prompt-studio:shortcut')
+  assert.equal(dispatched[0].detail.card, card)
+
+  // A conflicting default binding makes register throw; registration is optional.
+  const conflict = { shortcuts: { register() { throw new Error('overlap') } } }
+  assert.equal(test.registerShortcutCommand(conflict), undefined)
+  assert.equal(test.registerShortcutCommand({}), undefined)
+  // No locale: English fallback.
+  const english = []
+  test.registerShortcutCommand({ shortcuts: { register(command) { english.push(command); return () => {} } } })
+  assert.equal(english[0].label(), 'Optimize prompt')
+})
+
+test('the composer integration uses undoable whole-draft insertion with a setDraft fallback', () => {
+  assert.match(clientSource, /inputActions\.insertText\(text, \{ start: 0, end: currentDraft\.length, draftRev \}\)/)
+  assert.match(clientSource, /inputActions\.setDraft\(text\)/)
+  assert.match(clientSource, /ctx\.inject\(\['shortcuts'\]/)
+  assert.match(clientSource, /CustomEvent\('prompt-studio:shortcut'/)
+  assert.match(clientSource, /data-prompt-studio': 'clarify'/)
+  assert.match(clientSource, /data-prompt-studio': 'aux-toggle'/)
+  assert.match(clientSource, /data-prompt-studio': 'context-toggle'/)
+  assert.match(clientSource, /ps-diff-add/)
 })

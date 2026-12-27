@@ -1,7 +1,7 @@
 {
   "name": "jaduew-dsh-prompt-enhance",
-  "version": "1.2.1",
-  "description": "Prompt Studio: refine a DeepSeek Harness composer draft with the current session model, with editable streamed previews, three rewrite modes, and one-click restore.",
+  "version": "1.3.0",
+  "description": "Prompt Studio: refine a DeepSeek Harness composer draft with editable streamed previews, feedback-driven revisions, clarification questions, optional reference context, custom rewrite styles, and optional auxiliary-model routing.",
   "author": "JadueW (https://github.com/JadueW)",
   "homepage": "https://github.com/JadueW/dsh-prompt-enhance#readme",
   "bugs": {
@@ -46,7 +46,13 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "test:component": "node --test test/component.test.mjs",
     "check": "node --check index.js && node --check prompt.js && node --check client.js && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "engines": {
     "dsh": "^0.3.0-rc.4 || ^0.4.0-alpha.1"
